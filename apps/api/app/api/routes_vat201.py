@@ -48,15 +48,21 @@ async def generate(
     company_name: str | None = Form(None),
     company_trn: str | None = Form(None),
     period_type: str = Form("quarter"),
-    year: int = Form(...),
-    index: int = Form(...),
+    year: int | None = Form(None),
+    index: int | None = Form(None),
+    period_start: str | None = Form(None),
+    period_end: str | None = Form(None),
     filter_by_date: bool = Form(True),
     default_emirate: str | None = Form(None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    if period_type not in ("month", "quarter"):
-        raise HTTPException(status_code=400, detail="period_type must be 'month' or 'quarter'")
+    # Either a From–To date range (period_start/period_end) or the quarter/month selector.
+    if not (period_start and period_end):
+        if period_type not in ("month", "quarter"):
+            raise HTTPException(status_code=400, detail="Select a period or a From–To date range")
+        if year is None or index is None:
+            raise HTTPException(status_code=400, detail="Select a year and quarter/month, or a From–To date range")
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
@@ -67,6 +73,7 @@ async def generate(
             db, filename=file.filename or "transactions.csv", data=data,
             company_name=company_name, company_trn=company_trn,
             period_type=period_type, year=year, index=index,
+            period_start=period_start, period_end=period_end,
             filter_by_date=filter_by_date, default_emirate=default_emirate,
         )
     except ValueError as exc:

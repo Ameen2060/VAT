@@ -40,13 +40,29 @@ def generate_return(
     data: bytes,
     company_name: str | None,
     company_trn: str | None,
-    period_type: str,
-    year: int,
-    index: int,
+    period_type: str = "quarter",
+    year: int | None = None,
+    index: int | None = None,
+    period_start: str | None = None,
+    period_end: str | None = None,
     filter_by_date: bool = True,
     default_emirate: str | None = None,
 ) -> Vat201ReturnRecord:
-    start, end, label, due = compute_period(period_type, year, index)
+    # A "From – To" date range (period_start/period_end) takes precedence over the
+    # quarter/month selector. The VAT201 is due within 28 days of the period end.
+    if period_start and period_end:
+        try:
+            start = date.fromisoformat(str(period_start)[:10])
+            end = date.fromisoformat(str(period_end)[:10])
+        except ValueError as exc:
+            raise ValueError("Enter valid From and To dates (YYYY-MM-DD).") from exc
+        if end < start:
+            raise ValueError("The 'To' date must be on or after the 'From' date.")
+        label = f"{start.isoformat()} to {end.isoformat()}"
+        due = end + timedelta(days=28)
+        period_type = "custom"
+    else:
+        start, end, label, due = compute_period(period_type, year or date.today().year, index or 1)
     # When filtering is off (e.g. a pre-prepared workbook that already contains exactly
     # the period's rows, incl. staggered quarters like Jun–Aug), include every row.
     bounds = (start, end) if filter_by_date else (None, None)

@@ -25,9 +25,8 @@ export default function VatReturnPage() {
   const [file, setFile] = useState<File | null>(null);
   const [companyName, setCompanyName] = useState("");
   const [companyTrn, setCompanyTrn] = useState("");
-  const [periodType, setPeriodType] = useState("quarter");
-  const [year, setYear] = useState(2026);
-  const [index, setIndex] = useState(3);
+  const [periodFrom, setPeriodFrom] = useState("");
+  const [periodTo, setPeriodTo] = useState("");
   const [filterByDate, setFilterByDate] = useState(true);
 
   const [busy, setBusy] = useState(false);
@@ -55,15 +54,22 @@ export default function VatReturnPage() {
       setError("Choose a CSV or Excel transactions file first.");
       return;
     }
+    if (!periodFrom || !periodTo) {
+      setError("Choose the period From and To dates.");
+      return;
+    }
+    if (periodTo < periodFrom) {
+      setError("The 'To' date must be on or after the 'From' date.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const res = await api.generateVat201(file, {
         company_name: companyName,
         company_trn: companyTrn,
-        period_type: periodType,
-        year,
-        index,
+        period_start: periodFrom,
+        period_end: periodTo,
         filter_by_date: filterByDate,
       });
       setCurrent({ id: res.id, ret: res.return });
@@ -103,7 +109,6 @@ export default function VatReturnPage() {
 
   const ret = current?.ret;
   const totals = ret?.totals;
-  const maxIndex = periodType === "month" ? 12 : 4;
 
   return (
     <div className="space-y-6 animate-in">
@@ -139,26 +144,22 @@ export default function VatReturnPage() {
               className="mt-1 w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm outline-none focus:border-brand" />
           </label>
           <label className="block">
-            <span className="text-xs uppercase text-muted">Period</span>
-            <select value={periodType} onChange={(e) => { setPeriodType(e.target.value); setIndex(1); }}
-              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm">
-              <option value="quarter">Quarterly</option>
-              <option value="month">Monthly</option>
-            </select>
+            <span className="text-xs uppercase text-muted">Period from</span>
+            <input
+              type="date"
+              value={periodFrom}
+              onChange={(e) => setPeriodFrom(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm outline-none focus:border-brand"
+            />
           </label>
           <label className="block">
-            <span className="text-xs uppercase text-muted">Year</span>
-            <input type="number" value={year} onChange={(e) => setYear(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm outline-none focus:border-brand" />
-          </label>
-          <label className="block">
-            <span className="text-xs uppercase text-muted">{periodType === "month" ? "Month" : "Quarter"}</span>
-            <select value={index} onChange={(e) => setIndex(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm">
-              {Array.from({ length: maxIndex }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>{periodType === "month" ? `Month ${n}` : `Q${n}`}</option>
-              ))}
-            </select>
+            <span className="text-xs uppercase text-muted">Period to</span>
+            <input
+              type="date"
+              value={periodTo}
+              onChange={(e) => setPeriodTo(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm outline-none focus:border-brand"
+            />
           </label>
           <div className="flex items-end">
             <button onClick={generate} disabled={busy}

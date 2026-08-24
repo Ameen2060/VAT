@@ -443,9 +443,11 @@ export const api = {
     opts: {
       company_name?: string;
       company_trn?: string;
-      period_type: string;
-      year: number;
-      index: number;
+      period_start?: string;   // From date (YYYY-MM-DD)
+      period_end?: string;     // To date (YYYY-MM-DD)
+      period_type?: string;
+      year?: number;
+      index?: number;
       filter_by_date?: boolean;
       default_emirate?: string;
     },
@@ -454,9 +456,14 @@ export const api = {
     fd.append("file", file);
     if (opts.company_name) fd.append("company_name", opts.company_name);
     if (opts.company_trn) fd.append("company_trn", opts.company_trn);
-    fd.append("period_type", opts.period_type);
-    fd.append("year", String(opts.year));
-    fd.append("index", String(opts.index));
+    if (opts.period_start && opts.period_end) {
+      fd.append("period_start", opts.period_start);
+      fd.append("period_end", opts.period_end);
+    } else {
+      fd.append("period_type", opts.period_type ?? "quarter");
+      fd.append("year", String(opts.year ?? new Date().getFullYear()));
+      fd.append("index", String(opts.index ?? 1));
+    }
     fd.append("filter_by_date", String(opts.filter_by_date ?? true));
     if (opts.default_emirate) fd.append("default_emirate", opts.default_emirate);
     return json(await afetch(`${API_BASE}/api/vat201/generate`, { method: "POST", body: fd }));
