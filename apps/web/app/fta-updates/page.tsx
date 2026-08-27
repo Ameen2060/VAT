@@ -114,6 +114,10 @@ export default function FtaUpdatesPage() {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FtaUpdateInput>(EMPTY);
   const [tab, setTab] = useState<"log" | "sources" | "rules">("log");
+  const [alerts, setAlerts] = useState<
+    { level: "critical" | "warning" | "info"; kind: string; ref: string; title: string; message: string; source_ref?: string | null }[]
+  >([]);
+  const [showAlerts, setShowAlerts] = useState(true);
   const [filterStatus, setFilterStatus] = useState("");
   const [filterCritical, setFilterCritical] = useState(false);
   const isAdmin = typeof window !== "undefined" && getUser()?.role === "admin";
@@ -134,16 +138,18 @@ export default function FtaUpdatesPage() {
 
   const refresh = async () => {
     try {
-      const [d, u, s, r] = await Promise.all([
+      const [d, u, s, r, a] = await Promise.all([
         api.ftaDashboard(),
         api.listFtaUpdates(),
         api.listFtaSources(),
         api.listFtaRules(),
+        api.ftaAlerts(),
       ]);
       setDash(d);
       setUpdates(u);
       setSources(s);
       setRules(r);
+      setAlerts(a.alerts);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -244,6 +250,46 @@ export default function FtaUpdatesPage() {
 
       {error && <Card className="border-danger/40 bg-danger/5 p-4 text-sm text-danger">{error}</Card>}
       {notice && <Card className="border-success/40 bg-success/5 p-4 text-sm text-success">{notice}</Card>}
+
+      {/* Automatic alerts — rules amended/superseded, awaiting SME validation, or in force but not implemented */}
+      {alerts.length > 0 && (
+        <Card className="border-warning/40 bg-warning/5 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-warning">
+              ⚠ {alerts.length} regulatory alert{alerts.length === 1 ? "" : "s"}
+              {alerts.filter((a) => a.level === "critical").length > 0 &&
+                ` · ${alerts.filter((a) => a.level === "critical").length} critical`}
+            </div>
+            <button onClick={() => setShowAlerts((v) => !v)} className="text-xs text-muted hover:text-fg">
+              {showAlerts ? "Hide" : "Show"}
+            </button>
+          </div>
+          {showAlerts && (
+            <ul className="mt-3 space-y-2">
+              {alerts.map((a, i) => (
+                <li key={i} className="flex gap-2.5 text-sm">
+                  <span
+                    className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                      a.level === "critical" ? "bg-danger/15 text-danger"
+                      : a.level === "warning" ? "bg-warning/15 text-warning"
+                      : "bg-elevated text-muted"
+                    }`}
+                  >
+                    {a.level}
+                  </span>
+                  <div>
+                    <span className="font-medium">{a.title}</span>{" "}
+                    <span className="text-muted">— {a.message}</span>
+                    {a.source_ref && (
+                      <span className="block text-[11px] text-muted">Source: {a.source_ref}</span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
 
       {/* Dashboard — click a tile to filter the change log below */}
       {dash && (

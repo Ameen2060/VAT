@@ -366,6 +366,12 @@ export const api = {
   async ftaDashboard(): Promise<FtaDashboard> {
     return json(await afetch(`${API_BASE}/api/fta/dashboard`, { cache: "no-store" }));
   },
+  async ftaAlerts(): Promise<{
+    count: number; critical: number;
+    alerts: { level: "critical" | "warning" | "info"; kind: string; ref: string; title: string; message: string; source_ref?: string | null }[];
+  }> {
+    return json(await afetch(`${API_BASE}/api/fta/alerts`, { cache: "no-store" }));
+  },
   async seedFta(): Promise<{ sources_added: number; rules_added: number }> {
     return json(await afetch(`${API_BASE}/api/fta/seed`, { method: "POST" }));
   },

@@ -108,6 +108,71 @@ def dashboard(db: Session) -> dict:
     }
 
 
+def alerts(db: Session) -> dict:
+    """Automatic flags whenever a rule the system uses has been amended/superseded, a
+    new rule awaits SME validation, or a legally-effective update is in force but not yet
+    reflected in the engine. Powers the dashboard/Update-Log alert banner."""
+    today = date.today().isoformat()
+    out: list[dict] = []
+
+    for v in db.scalars(select(VatRuleVersion).where(VatRuleVersion.status == "superseded")).all():
+        out.append({
+            "level": "info", "kind": "rule_superseded", "ref": v.rule_key,
+            "title": f"Rule amended: {v.title}",
+            "message": f"Superseded (in force until {v.effective_to or 'n/a'}); a newer version applies to "
+                       f"current-dated transactions. Historical version retained for past periods.",
+            "source_ref": v.source_ref,
+        })
+
+    for v in db.scalars(
+        select(VatRuleVersion).where(VatRuleVersion.requires_validation.is_(True))
+    ).all():
+        in_force = (v.effective_from or "9999") <= today
+        out.append({
+            "level": "warning" if in_force else "info",
+            "kind": "rule_requires_validation", "ref": v.rule_key,
+            "title": f"SME validation required: {v.title}",
+            "message": f"Effective {v.effective_from}. Recorded from an official source but held OUT of the "
+                       f"automatic engine logic until a registered tax agent validates it.",
+            "source_ref": v.source_ref,
+        })
+
+    for u in db.scalars(
+        select(FtaUpdate).where(
+            FtaUpdate.classification == "legally_effective",
+            FtaUpdate.effective_date.is_not(None),
+            FtaUpdate.effective_date <= today,
+            FtaUpdate.status != "implemented",
+        ).order_by(FtaUpdate.effective_date)
+    ).all():
+        out.append({
+            "level": "critical", "kind": "update_in_force_not_implemented", "ref": u.id,
+            "title": f"In force but not implemented: {u.title}",
+            "message": f"Legally effective {u.effective_date}. Affected: {u.affected_module or 'review'}. "
+                       f"Review and implement (or record the SOP) so the system reflects current law.",
+            "source_ref": u.source_ref,
+        })
+
+    for u in db.scalars(
+        select(FtaUpdate).where(
+            FtaUpdate.critical.is_(True),
+            FtaUpdate.effective_date.is_not(None),
+            FtaUpdate.effective_date > today,
+            FtaUpdate.status != "implemented",
+        ).order_by(FtaUpdate.effective_date)
+    ).all():
+        out.append({
+            "level": "warning", "kind": "update_upcoming_critical", "ref": u.id,
+            "title": f"Upcoming: {u.title}",
+            "message": f"Becomes effective {u.effective_date}. Prepare {u.affected_module or 'affected modules'}.",
+            "source_ref": u.source_ref,
+        })
+
+    order = {"critical": 0, "warning": 1, "info": 2}
+    out.sort(key=lambda a: order.get(a["level"], 3))
+    return {"count": len(out), "critical": sum(1 for a in out if a["level"] == "critical"), "alerts": out}
+
+
 def rule_as_of(db: Session, rule_key: str, on: str | None = None) -> VatRuleVersion | None:
     """The rule version in force on a given date — historical protection (requirement #7)."""
     on = on or date.today().isoformat()

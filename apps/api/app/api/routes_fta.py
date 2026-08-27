@@ -96,9 +96,20 @@ def fta_dashboard(db: Session = Depends(get_db)) -> dict:
     return service.dashboard(db)
 
 
+@router.get("/alerts")
+def fta_alerts(db: Session = Depends(get_db)) -> dict:
+    """Automatic flags: rules amended/superseded, rules awaiting SME validation, and
+    legally-effective updates in force but not yet implemented."""
+    return service.alerts(db)
+
+
 @router.post("/seed")
 def seed(_: User = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
-    return seed_fta(db)
+    from ..fta.seed import seed_fta_updates
+
+    base = seed_fta(db)
+    base.update(seed_fta_updates(db))
+    return base
 
 
 # ── Change log (updates) ──────────────────────────────────────────────────────

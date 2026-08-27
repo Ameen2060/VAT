@@ -46,7 +46,7 @@ def init_db() -> None:
     ensure_columns("vat_rule_versions", {"requires_validation": "BOOLEAN DEFAULT FALSE"})
 
     from ..auth.service import bootstrap_admin
-    from ..fta.seed import seed_fta
+    from ..fta.seed import seed_fta, seed_fta_updates
     from ..vat.tax_codes import seed_tax_codes
 
     settings = get_settings()
@@ -55,6 +55,7 @@ def init_db() -> None:
         # Seeding is best-effort — it must never block startup.
         try:
             seed_fta(db)
+            seed_fta_updates(db)  # verified FTA/MoF Update Log + rule-version changes
         except Exception:  # noqa: BLE001
             pass
         try:
