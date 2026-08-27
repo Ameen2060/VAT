@@ -310,7 +310,7 @@ class FtaUpdate(Base):
     # rate_change|treatment_change|penalty|procedure|source_signal
     update_type: Mapped[str] = mapped_column(String(48), default="public_clarification")
     # informational | guidance | legally_effective (requirement #10 distinction)
-    classification: Mapped[str] = mapped_column(String(16), default="informational")
+    classification: Mapped[str] = mapped_column(String(32), default="informational")
     # new | under_review | approved | implemented | rejected
     status: Mapped[str] = mapped_column(String(16), default="new", index=True)
     critical: Mapped[bool] = mapped_column(default=False)

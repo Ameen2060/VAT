@@ -9,7 +9,7 @@ the first admin, and seed the official FTA sources/rules.
 from __future__ import annotations
 
 from .config import get_settings
-from .database import Base, SessionLocal, engine, ensure_columns
+from .database import Base, SessionLocal, engine, ensure_columns, widen_columns
 
 _initialized = False
 
@@ -44,6 +44,11 @@ def init_db() -> None:
     ensure_columns("vat201_returns", {"refund311_json": "TEXT"})
     ensure_columns("archive_files", {"deleted_at": "TIMESTAMP", "deleted_by": "VARCHAR(255)"})
     ensure_columns("vat_rule_versions", {"requires_validation": "BOOLEAN DEFAULT FALSE"})
+
+    # Grow columns whose model max length increased (PostgreSQL enforces VARCHAR length;
+    # SQLite does not, so this is a Postgres-only no-op elsewhere). "legally_effective"
+    # (17 chars) overflows the original classification VARCHAR(16).
+    widen_columns("fta_updates", {"classification": 32})
 
     from ..auth.service import bootstrap_admin
     from ..fta.seed import seed_fta, seed_fta_updates

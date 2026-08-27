@@ -134,3 +134,29 @@ def ensure_columns(table: str, columns: dict[str, str]) -> None:
         for name, ddl_type in columns.items():
             if name not in existing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl_type}"))
+
+
+def widen_columns(table: str, columns: dict[str, int]) -> None:
+    """Grow VARCHAR columns in place (PostgreSQL only) when the model's max length has
+    increased. `create_all` never alters an existing table, so a widened String(n) in the
+    model would otherwise keep the old, too-short column and reject longer values with a
+    StringDataRightTruncation error. Only widens (never shrinks), and is a no-op on SQLite
+    (which does not enforce VARCHAR length) and when the column is already wide enough.
+    """
+    if not engine.dialect.name.startswith("postgres"):
+        return
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    if table not in insp.get_table_names():
+        return
+    current = {c["name"]: c.get("type") for c in insp.get_columns(table)}
+    with engine.begin() as conn:
+        for name, new_len in columns.items():
+            old_len = getattr(current.get(name), "length", None)
+            # Only touch existing bounded VARCHAR columns that are too short — never an
+            # unbounded/Text column (length is None), which VARCHAR(n) would shrink.
+            if old_len is not None and old_len < new_len:
+                conn.execute(
+                    text(f"ALTER TABLE {table} ALTER COLUMN {name} TYPE VARCHAR({new_len})")
+                )
