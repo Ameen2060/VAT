@@ -9,3 +9,4 @@ storage
 *.sqlite3
 .env
 .ruff_cache
+.claude
