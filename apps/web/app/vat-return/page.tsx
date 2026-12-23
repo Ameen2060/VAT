@@ -21,6 +21,11 @@ const SOURCE_STATUS: Record<Vat201SourceFile["status"], { label: string; tone: s
   failed: { label: "Could not be read", tone: "text-danger" },
 };
 
+// Hidden system and Office lock files ("~$Book.xlsx") that come along with a folder.
+function isJunk(name: string) {
+  return /^(~\$|\._)|^(\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(name);
+}
+
 function fmtSize(n: number) {
   return n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
 }
@@ -73,7 +78,7 @@ export default function VatReturnPage() {
 
   // Each pick adds to the selection, so files, folders and ZIPs can be combined.
   const addFiles = (input: HTMLInputElement) => {
-    const picked = Array.from(input.files ?? []).map((file) => ({
+    const picked = Array.from(input.files ?? []).filter((file) => !isJunk(file.name)).map((file) => ({
       file,
       path: file.webkitRelativePath || file.name,
     }));

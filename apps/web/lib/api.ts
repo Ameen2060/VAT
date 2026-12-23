@@ -62,6 +62,30 @@ async function json<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+// Read the chosen files into memory before sending. A file that is open in Excel, or was
+// moved or changed after it was picked, makes fetch() fail exactly like a dead server —
+// reading it first lets us name the file instead of blaming the server.
+async function readFiles(files: { file: File; path: string }[]): Promise<{ file: File; path: string }[]> {
+  const unreadable: string[] = [];
+  const out: { file: File; path: string }[] = [];
+  for (const { file, path } of files) {
+    try {
+      const data = await file.arrayBuffer();
+      out.push({ path, file: new File([data], file.name, { type: file.type }) });
+    } catch {
+      unreadable.push(path);
+    }
+  }
+  if (unreadable.length > 0) {
+    const shown = unreadable.slice(0, 5).join(", ") + (unreadable.length > 5 ? ` and ${unreadable.length - 5} more` : "");
+    throw new Error(
+      `Your browser could not read: ${shown}. Close the file in Excel (or any other program) and try again. ` +
+        "If you have saved or moved it since choosing it, remove it and add it again.",
+    );
+  }
+  return out;
+}
+
 // Fetch with the auth header attached. Network failures become a friendly message.
 async function afetch(url: string, opts: RequestInit = {}): Promise<Response> {
   try {
@@ -204,8 +228,9 @@ export const api = {
   },
 
   async upload(file: File, category = "invoice", folderPath?: string): Promise<ReviewSummary[]> {
+    const [ready] = await readFiles([{ file, path: file.name }]);
     const fd = new FormData();
-    fd.append("file", file);
+    fd.append("file", ready.file);
     fd.append("category", category);
     if (folderPath) fd.append("folder_path", folderPath);
     return json(await afetch(`${API_BASE}/api/documents/upload`, { method: "POST", body: fd }));
@@ -313,8 +338,9 @@ export const api = {
     truncated: boolean;
     warnings: string[];
   }> {
+    const [ready] = await readFiles([{ file, path: file.name }]);
     const fd = new FormData();
-    fd.append("file", file);
+    fd.append("file", ready.file);
     return json(await afetch(`${API_BASE}/api/assistant/upload`, { method: "POST", body: fd }));
   },
 
@@ -458,8 +484,9 @@ export const api = {
       default_emirate?: string;
     },
   ): Promise<{ id: string; return: import("./types").Vat201Return }> {
+    const ready = await readFiles(files);
     const fd = new FormData();
-    for (const f of files) fd.append("files", f.file, f.path);
+    for (const f of ready) fd.append("files", f.file, f.path);
     if (opts.company_name) fd.append("company_name", opts.company_name);
     if (opts.company_trn) fd.append("company_trn", opts.company_trn);
     if (opts.period_start && opts.period_end) {
