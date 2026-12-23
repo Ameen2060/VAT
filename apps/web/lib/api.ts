@@ -445,7 +445,7 @@ export const api = {
 
   // ── VAT201 return ──────────────────────────────────────────────────────────
   async generateVat201(
-    file: File,
+    files: { file: File; path: string }[],
     opts: {
       company_name?: string;
       company_trn?: string;
@@ -459,7 +459,7 @@ export const api = {
     },
   ): Promise<{ id: string; return: import("./types").Vat201Return }> {
     const fd = new FormData();
-    fd.append("file", file);
+    for (const f of files) fd.append("files", f.file, f.path);
     if (opts.company_name) fd.append("company_name", opts.company_name);
     if (opts.company_trn) fd.append("company_trn", opts.company_trn);
     if (opts.period_start && opts.period_end) {

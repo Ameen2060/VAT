@@ -7,9 +7,10 @@ from datetime import date, timedelta
 from sqlalchemy.orm import Session
 
 from ..models import Vat201ReturnRecord, Vat201TxnRecord
+from .bundle import parse_bundle
 from .engine import build_return
-from .importer import parse_emirate, parse_transactions
-from .schemas import Vat201Return
+from .importer import parse_emirate
+from .schemas import ValidationIssue, Vat201Return
 from .validate import validate_transactions
 
 
@@ -36,8 +37,7 @@ def compute_period(period_type: str, year: int, index: int) -> tuple[date, date,
 def generate_return(
     db: Session,
     *,
-    filename: str,
-    data: bytes,
+    files: list[tuple[str, bytes]],
     company_name: str | None,
     company_trn: str | None,
     period_type: str = "quarter",
@@ -66,10 +66,16 @@ def generate_return(
     # When filtering is off (e.g. a pre-prepared workbook that already contains exactly
     # the period's rows, incl. staggered quarters like Jun–Aug), include every row.
     bounds = (start, end) if filter_by_date else (None, None)
-    txns, _mapping = parse_transactions(
-        filename, data, bounds[0], bounds[1], default_emirate=parse_emirate(default_emirate)
-    )
-    validations = validate_transactions(txns)
+    bundle = parse_bundle(files, bounds[0], bounds[1], parse_emirate(default_emirate))
+    txns = bundle.transactions
+    # A file that should have counted but could not be read makes the return incomplete.
+    validations = [
+        ValidationIssue(
+            severity="error", code="FILE_NOT_READ", source_file=s.filename,
+            message=f"'{s.filename}' was not included: {s.message}",
+        )
+        for s in bundle.sources if s.status == "failed"
+    ] + validate_transactions(txns)
 
     ret = Vat201Return(
         company_name=company_name,
@@ -82,6 +88,7 @@ def generate_return(
     )
     build_return(txns, ret)
     ret.validations = validations
+    ret.sources = bundle.sources
 
     rec = Vat201ReturnRecord(
         company_name=company_name,

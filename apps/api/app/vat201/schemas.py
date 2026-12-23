@@ -85,6 +85,10 @@ class Transaction(BaseModel):
     taxable_amount: Decimal = Decimal(0)
     vat_amount: Decimal = Decimal(0)
     boxes: list[str] = Field(default_factory=list)  # boxes this txn contributes to
+    # Set when the source already states the VAT201 box (an FTA Audit File "Box N" sheet).
+    source_box: str | None = None
+    source_file: str | None = None
+    sign_corrected: bool = False   # VAT sign contradicted the document type and was fixed
     raw: dict = Field(default_factory=dict)
 
 
@@ -102,6 +106,16 @@ class ValidationIssue(BaseModel):
     message: str
     row_index: int | None = None
     invoice_number: str | None = None
+    source_file: str | None = None
+
+
+class SourceFile(BaseModel):
+    """What happened to one uploaded file (or one file inside an uploaded ZIP)."""
+
+    filename: str
+    status: str            # used | no_transactions | not_transactions | supporting | duplicate | failed
+    transactions: int = 0
+    message: str | None = None
 
 
 class Vat201Totals(BaseModel):
@@ -127,3 +141,4 @@ class Vat201Return(BaseModel):
     totals: Vat201Totals = Field(default_factory=Vat201Totals)
     validations: list[ValidationIssue] = Field(default_factory=list)
     transaction_count: int = 0
+    sources: list[SourceFile] = Field(default_factory=list)

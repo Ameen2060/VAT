@@ -1,11 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "@/lib/api";
-import type { Vat201Return, Vat201Txn, Vat311Application } from "@/lib/types";
+import type { Vat201Return, Vat201SourceFile, Vat201Txn, Vat311Application } from "@/lib/types";
 import { Card } from "@/components/ui";
 
 const TOTAL_BOXES = new Set(["8", "11", "12", "13", "14"]);
+
+type Picked = { file: File; path: string };
+
+// The hosted backend rejects any single request above 4.5 MB; leave room for form overhead.
+const HOSTED_LIMIT_BYTES = 4.3 * 1048576;
+
+const SOURCE_STATUS: Record<Vat201SourceFile["status"], { label: string; tone: string }> = {
+  used: { label: "Included", tone: "text-success" },
+  no_transactions: { label: "No transactions", tone: "text-warning" },
+  not_transactions: { label: "Not included", tone: "text-warning" },
+  supporting: { label: "Supporting document", tone: "text-muted" },
+  duplicate: { label: "Duplicate", tone: "text-warning" },
+  failed: { label: "Could not be read", tone: "text-danger" },
+};
+
+function fmtSize(n: number) {
+  return n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
 
 function Tile({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
   return (
@@ -22,7 +40,9 @@ function money(v: string | undefined) {
 }
 
 export default function VatReturnPage() {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<Picked[]>([]);
+  const filesRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
   const [companyName, setCompanyName] = useState("");
   const [companyTrn, setCompanyTrn] = useState("");
   const [periodFrom, setPeriodFrom] = useState("");
@@ -49,9 +69,34 @@ export default function VatReturnPage() {
     setRefundPenalty("0");
   };
 
+  const totalSize = files.reduce((n, f) => n + f.file.size, 0);
+
+  // Each pick adds to the selection, so files, folders and ZIPs can be combined.
+  const addFiles = (input: HTMLInputElement) => {
+    const picked = Array.from(input.files ?? []).map((file) => ({
+      file,
+      path: file.webkitRelativePath || file.name,
+    }));
+    input.value = ""; // allow picking the same file again after removing it
+    setFiles((prev) => {
+      const key = (f: Picked) => `${f.path}:${f.file.size}:${f.file.lastModified}`;
+      const have = new Set(prev.map(key));
+      return [...prev, ...picked.filter((f) => !have.has(key(f)))];
+    });
+    setError(null);
+  };
+
   const generate = async () => {
-    if (!file) {
-      setError("Choose a CSV or Excel transactions file first.");
+    if (files.length === 0) {
+      setError("Add at least one file, folder or ZIP first.");
+      return;
+    }
+    const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+    if (!isLocal && totalSize > HOSTED_LIMIT_BYTES) {
+      setError(
+        `The selection is ${fmtSize(totalSize)}; the online version accepts about 4.3 MB per upload. ` +
+          "Remove supporting documents such as PDFs and scans (they do not affect the figures), or zip the files.",
+      );
       return;
     }
     if (!periodFrom || !periodTo) {
@@ -65,7 +110,7 @@ export default function VatReturnPage() {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.generateVat201(file, {
+      const res = await api.generateVat201(files, {
         company_name: companyName,
         company_trn: companyTrn,
         period_start: periodFrom,
@@ -115,7 +160,7 @@ export default function VatReturnPage() {
       <div>
         <h1 className="text-2xl font-semibold">VAT Return (VAT201)</h1>
         <p className="text-sm text-muted">
-          Upload your period&apos;s transactions (CSV/Excel); the system classifies each into the
+          Upload your period&apos;s transactions — several files, a whole folder or a ZIP; the system classifies each into the
           FTA VAT201 boxes and computes the return. Columns are auto-detected — no fixed template.
         </p>
       </div>
@@ -123,16 +168,53 @@ export default function VatReturnPage() {
       {/* Setup */}
       <Card className="p-5">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block sm:col-span-2">
+          <div className="block sm:col-span-2">
             <span className="text-xs uppercase text-muted">
-              Transactions file (any type — Excel, CSV, TXT; format auto-detected)
+              Transactions (any file type, folder or ZIP; format auto-detected)
             </span>
-            <input
-              type="file"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="mt-1 w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-sm"
-            />
-          </label>
+            <input ref={filesRef} type="file" multiple aria-label="Add files or ZIP"
+              onChange={(e) => addFiles(e.target)} className="hidden" />
+            <input ref={folderRef} type="file" multiple aria-label="Add folder"
+              onChange={(e) => addFiles(e.target)} className="hidden"
+              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)} />
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => filesRef.current?.click()} disabled={busy}
+                className="rounded-lg border border-border bg-bg px-3 py-1.5 text-sm font-medium hover:bg-elevated disabled:opacity-50">
+                Add files or ZIP
+              </button>
+              <button type="button" onClick={() => folderRef.current?.click()} disabled={busy}
+                className="rounded-lg border border-border bg-bg px-3 py-1.5 text-sm font-medium hover:bg-elevated disabled:opacity-50">
+                Add folder
+              </button>
+              <span className="text-xs text-muted">
+                {files.length === 0
+                  ? "No files selected"
+                  : `${files.length} file${files.length === 1 ? "" : "s"} · ${fmtSize(totalSize)}`}
+              </span>
+              {files.length > 0 && (
+                <button type="button" onClick={() => setFiles([])} disabled={busy}
+                  className="text-xs text-muted underline hover:text-danger disabled:opacity-50">
+                  Clear all
+                </button>
+              )}
+            </div>
+            {files.length > 0 && (
+              <ul className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-border text-xs">
+                {files.map((f, i) => (
+                  <li key={`${f.path}:${f.file.size}:${f.file.lastModified}`}
+                    className="flex items-center justify-between gap-3 border-b border-border px-3 py-1.5 last:border-0">
+                    <span className="min-w-0 truncate" title={f.path}>{f.path}</span>
+                    <span className="flex shrink-0 items-center gap-3 text-muted">
+                      {fmtSize(f.file.size)}
+                      <button type="button" aria-label={`Remove ${f.path}`} disabled={busy}
+                        onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                        className="px-1 hover:text-danger disabled:opacity-50">✕</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <label className="block">
             <span className="text-xs uppercase text-muted">Company name</span>
             <input value={companyName} onChange={(e) => setCompanyName(e.target.value)}
@@ -220,6 +302,27 @@ export default function VatReturnPage() {
             </div>
           </Card>
 
+          {/* What each uploaded file contributed */}
+          {ret.sources && ret.sources.length > 0 && (
+            <Card className="p-5">
+              <h2 className="font-semibold">Files ({ret.sources.length})</h2>
+              <ul className="mt-2 space-y-2 text-sm">
+                {ret.sources.map((s, i) => (
+                  <li key={i}>
+                    <div className="flex flex-wrap justify-between gap-x-3">
+                      <span className="min-w-0 break-all">{s.filename}</span>
+                      <span className={`shrink-0 ${SOURCE_STATUS[s.status].tone}`}>
+                        {SOURCE_STATUS[s.status].label}
+                        {s.status === "used" ? ` · ${s.transactions} transactions` : ""}
+                      </span>
+                    </div>
+                    {s.message && <div className="text-xs text-muted">{s.message}</div>}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
           {/* Validation */}
           {ret.validations.length > 0 && (
             <Card className="p-5">
@@ -233,6 +336,7 @@ export default function VatReturnPage() {
                     <span>
                       {v.message}
                       {v.invoice_number ? ` (${v.invoice_number})` : v.row_index ? ` (row ${v.row_index})` : ""}
+                      {v.source_file && v.row_index && (ret.sources?.length ?? 0) > 1 ? ` — ${v.source_file}` : ""}
                     </span>
                   </li>
                 ))}

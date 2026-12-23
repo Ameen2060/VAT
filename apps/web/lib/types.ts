@@ -101,6 +101,15 @@ export interface Vat201ValidationIssue {
   message: string;
   row_index?: number | null;
   invoice_number?: string | null;
+  source_file?: string | null;
+}
+
+// What happened to one uploaded file (or one file inside an uploaded ZIP).
+export interface Vat201SourceFile {
+  filename: string;
+  status: "used" | "no_transactions" | "not_transactions" | "supporting" | "duplicate" | "failed";
+  transactions: number;
+  message?: string | null;
 }
 
 export interface Vat201Return {
@@ -116,6 +125,7 @@ export interface Vat201Return {
   totals: Vat201Totals;
   validations: Vat201ValidationIssue[];
   transaction_count: number;
+  sources?: Vat201SourceFile[]; // absent on returns generated before multi-file upload
 }
 
 export interface Vat201ReturnSummary {

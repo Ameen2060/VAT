@@ -44,7 +44,10 @@ def _summary(r: Vat201ReturnRecord) -> ReturnSummary:
 
 @router.post("/generate", response_model=dict)
 async def generate(
-    file: UploadFile = File(...),
+    # `files` takes any number of files (a folder sends its files here); ZIPs are unpacked.
+    # `file` is the original single-file field, still accepted.
+    files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(None),
     company_name: str | None = Form(None),
     company_trn: str | None = Form(None),
     period_type: str = Form("quarter"),
@@ -63,14 +66,17 @@ async def generate(
             raise HTTPException(status_code=400, detail="Select a period or a From–To date range")
         if year is None or index is None:
             raise HTTPException(status_code=400, detail="Select a year and quarter/month, or a From–To date range")
-    data = await file.read()
-    if not data:
+    uploads = [*files, *([file] if file else [])]
+    if not uploads:
+        raise HTTPException(status_code=400, detail="Choose at least one file, folder or ZIP")
+    contents = [(u.filename or "transactions.csv", await u.read()) for u in uploads]
+    if not any(data for _, data in contents):
         raise HTTPException(status_code=400, detail="Empty file")
     # Accept any file type / extension — the importer detects the real format from the
     # content (Excel workbook vs. CSV/text) and returns a clear message if it can't read it.
     try:
         rec = generate_return(
-            db, filename=file.filename or "transactions.csv", data=data,
+            db, files=contents,
             company_name=company_name, company_trn=company_trn,
             period_type=period_type, year=year, index=index,
             period_start=period_start, period_end=period_end,
@@ -87,18 +93,21 @@ async def generate(
         raise HTTPException(
             status_code=400,
             detail=(
-                "Could not process the transactions file "
+                "Could not process the transactions upload "
                 f"({type(exc).__name__}). Please upload a valid .csv or .xlsx with a header "
                 "row (Date, Type, Taxable Amount, VAT Amount, …)."
             ),
         ) from exc
-    # Archive the source transactions file, linked to the generated return.
-    archive_svc.archive_file(
-        db, filename=file.filename or "transactions.csv", data=data,
-        mime=file.content_type, source=archive_svc.SOURCE_VAT_RETURN,
-        vat201_return_id=rec.id, uploaded_by=getattr(user, "email", None),
-    )
-    return {"id": rec.id, "return": rec.return_json}
+    result = {"id": rec.id, "return": rec.return_json}
+    # Archive every uploaded file as received (ZIPs unopened), linked to the return.
+    for upload, (name, data) in zip(uploads, contents):
+        if data:
+            archive_svc.archive_file(
+                db, filename=name.replace("\\", "/").rsplit("/", 1)[-1], data=data,
+                mime=upload.content_type, source=archive_svc.SOURCE_VAT_RETURN,
+                vat201_return_id=result["id"], uploaded_by=getattr(user, "email", None),
+            )
+    return result
 
 
 @router.get("/returns", response_model=list[ReturnSummary])

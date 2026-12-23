@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from .schemas import Direction, Emirate, Transaction, Treatment
+
+logger = logging.getLogger(__name__)
 
 # Field → candidate header keywords, in assignment priority order (specific first).
 _FIELD_ORDER: list[tuple[str, list[str]]] = [
@@ -44,6 +47,16 @@ _EMIRATES = {
     "rasalkhaimah": Emirate.RAS_AL_KHAIMAH, "rak": Emirate.RAS_AL_KHAIMAH,
     "fujairah": Emirate.FUJAIRAH, "fuj": Emirate.FUJAIRAH,
 }
+
+
+class UnrecognisedColumns(ValueError):
+    """The file was readable but does not look like a transactions list."""
+
+
+class _Row(dict):
+    """A sheet row that remembers its real row number (blank rows are dropped on read)."""
+
+    number: int = 0
 
 
 def _norm(s: str) -> str:
@@ -127,6 +140,14 @@ def _normalize_doc_type(raw) -> str | None:
     return str(raw).strip() or None
 
 
+def _is_net_amount_header(n: str) -> bool:
+    """True for headers that mention tax but hold the amount BEFORE VAT, so they are never
+    taken as the VAT column (e.g. "Taxable Amount", "Tax Invoice Amount (before VAT)")."""
+    return any(k in n for k in ("taxable", "beforevat", "beforetax", "excl", "netofvat")) or (
+        "taxinvoice" in n and "vat" not in n
+    )
+
+
 def _map_columns(headers: list[str]) -> dict[str, str]:
     norm = {h: _norm(h) for h in headers}
     used: set[str] = set()
@@ -136,6 +157,8 @@ def _map_columns(headers: list[str]) -> dict[str, str]:
         for kw in keywords:
             for h in headers:
                 if h in used:
+                    continue
+                if field == "vat_amount" and _is_net_amount_header(norm[h]):
                     continue
                 if norm[h] == kw or kw in norm[h]:
                     chosen = h
@@ -148,11 +171,21 @@ def _map_columns(headers: list[str]) -> dict[str, str]:
     return mapping
 
 
-def _infer_direction(doc_type: str | None, direction_val: str | None) -> Direction | None:
+def _infer_direction(
+    doc_type: str | None, direction_val: str | None, sheet_dir: Direction | None = None
+) -> Direction | None:
     txt = _norm(f"{direction_val or ''} {doc_type or ''}")
-    if any(k in txt for k in ("purchase", "bill", "expense", "vendor", "supplier", "input", "debit", "import")):
+    if any(k in txt for k in ("purchase", "bill", "expense", "vendor", "supplier", "input", "import")):
         return Direction.PURCHASE
-    if any(k in txt for k in ("sale", "invoice", "customer", "output", "credit")):
+    if any(k in txt for k in ("sale", "customer", "output")):
+        return Direction.SALE
+    # A bare "Invoice" / "Credit Note" / "Debit Note" exists on both sides: the sheet it is
+    # listed on (e.g. "Taxable Expenses") decides before the generic guess does.
+    if sheet_dir is not None:
+        return sheet_dir
+    if "debit" in txt:
+        return Direction.PURCHASE
+    if "invoice" in txt or "credit" in txt:
         return Direction.SALE
     return None
 
@@ -215,6 +248,72 @@ def _sheet_defaults(sheet_name: str) -> tuple[Direction | None, Treatment | None
     return direction, treatment
 
 
+def _read_sheet(ws) -> list[dict] | None:
+    """Read a worksheet into header-keyed rows, streaming and dropping blank rows.
+
+    Formatting applied to whole rows/columns makes Excel report sheets of a million rows
+    or 16,384 columns that are really empty; keeping those would exhaust memory."""
+    headers: list[str] | None = None
+    out: list[dict] = []
+    for number, values in enumerate(ws.iter_rows(values_only=True), 1):
+        width = len(values)
+        while width and (values[width - 1] is None or values[width - 1] == ""):
+            width -= 1
+        if not width:
+            continue
+        if headers is None:
+            headers = [str(c) if c is not None else f"col{i}" for i, c in enumerate(values[:width])]
+            continue
+        while len(headers) < width:
+            headers.append(f"col{len(headers)}")
+        row = _Row(zip(headers, values[:len(headers)]))
+        row.number = number
+        out.append(row)
+    return None if headers is None else out
+
+
+# ── FTA Audit File (FAF) workbooks ───────────────────────────────────────────
+# Sheet "Box N" → (direction, treatment). The sheet itself states the VAT201 box.
+_FAF_BOXES: dict[str, tuple[Direction, Treatment]] = {
+    "1": (Direction.SALE, Treatment.STANDARD),
+    "2": (Direction.SALE, Treatment.OUT_OF_SCOPE),
+    "3": (Direction.PURCHASE, Treatment.REVERSE_CHARGE),
+    "4": (Direction.SALE, Treatment.ZERO_RATED),
+    "5": (Direction.SALE, Treatment.EXEMPT),
+    "6": (Direction.PURCHASE, Treatment.IMPORT),
+    "7": (Direction.PURCHASE, Treatment.IMPORT),
+    "9": (Direction.PURCHASE, Treatment.STANDARD),
+    "10": (Direction.PURCHASE, Treatment.REVERSE_CHARGE),
+}
+
+
+def _faf_box(sheet_name: str) -> str | None:
+    m = re.fullmatch(r"box(\d+)", _norm(sheet_name))
+    return m.group(1) if m and m.group(1) in _FAF_BOXES else None
+
+
+def _map_faf_columns(headers: list[str]) -> dict[str, str]:
+    """Map the fixed FAF headers. The generic keyword mapper misreads them: every column
+    starts with "Tax Invoice/…", and "Taxpayer TRN" is the filer, not the counterparty."""
+    rules = {
+        "doc_type": lambda n: n == "transactiontype",
+        "date": lambda n: n.endswith("date") and "received" not in n,
+        "invoice_number": lambda n: n.endswith(("invoiceno", "creditnoteno")),
+        "taxable_amount": lambda n: "amount" in n and "vatamount" not in n,
+        "vat_recovered": lambda n: n.startswith("vatamountrecovered"),
+        "vat_amount": lambda n: n.startswith("vatamount") and "recovered" not in n,
+        "party": lambda n: n.startswith(("customername", "suppliername")),
+        "trn": lambda n: n.startswith(("customertrn", "suppliertrn")),
+        "emirate": lambda n: "emirate" in n,
+    }
+    out: dict[str, str] = {}
+    for field, matches in rules.items():
+        hit = next((h for h in headers if matches(_norm(h))), None)
+        if hit:
+            out[field] = hit
+    return out
+
+
 def _sheets_from_bytes(filename: str, data: bytes) -> list[tuple[str, list[dict]]]:
     """Return [(sheet_name, rows)]. Excel yields every sheet; CSV yields one.
 
@@ -231,19 +330,14 @@ def _sheets_from_bytes(filename: str, data: bytes) -> list[tuple[str, list[dict]
 
         try:
             wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            return [(ws.title, rows) for ws in wb.worksheets if (rows := _read_sheet(ws)) is not None]
         except Exception as exc:  # noqa: BLE001
+            # Keep the real reason: without it a rejected file cannot be diagnosed.
+            logger.exception("VAT201: could not read workbook (%d bytes)", len(data))
             raise ValueError(
                 "The Excel file could not be read. Re-save it as .xlsx (Excel Workbook) "
-                "or export it as .csv and upload again."
+                f"or export it as .csv and upload again. (Reason: {type(exc).__name__}: {str(exc)[:160]})"
             ) from exc
-        out: list[tuple[str, list[dict]]] = []
-        for ws in wb.worksheets:
-            rows = list(ws.iter_rows(values_only=True))
-            if not rows:
-                continue
-            headers = [str(c) if c is not None else f"col{i}" for i, c in enumerate(rows[0])]
-            out.append((ws.title, [dict(zip(headers, r)) for r in rows[1:]]))
-        return out
 
     if is_ole or filename.lower().endswith(".xls"):
         # Legacy .xls (BIFF/OLE2): read with xlrd.
@@ -336,14 +430,21 @@ def parse_transactions(
     all_headers: list[str] = []
     total_rows = 0
 
+    # A workbook with several "Box N" sheets is an FTA Audit File: read only those sheets
+    # (its "VAT Return" summary would double-count them; out-of-scope is not reported).
+    is_faf = sum(1 for name, _ in sheets if _faf_box(name)) >= 2
+
     for sheet_name, rows in sheets:
         if not rows:
             continue
+        box = _faf_box(sheet_name) if is_faf else None
+        if is_faf and box is None:
+            continue
         total_rows += len(rows)
         all_headers = list(rows[0].keys())
-        m = _map_columns(all_headers)
+        m = _map_faf_columns(all_headers) if box else _map_columns(all_headers)
         last_map = m or last_map
-        sheet_dir, sheet_treat = _sheet_defaults(sheet_name)
+        sheet_dir, sheet_treat = _FAF_BOXES[box] if box else _sheet_defaults(sheet_name)
         # When the file identifies transactions by invoice/party, a row missing BOTH is
         # a totals/empty row — exclude it so column totals aren't double-counted.
         has_id_cols = ("invoice_number" in m) or ("party" in m)
@@ -358,12 +459,18 @@ def parse_transactions(
                 continue
             rate = _rate(cell(row, "vat_rate"))
             vat = _to_decimal(cell(row, "vat_amount"))
+            if cell(row, "vat_recovered") not in (None, ""):   # Box 9: only recovered VAT counts
+                vat = _to_decimal(cell(row, "vat_recovered"))
             doc_type = _normalize_doc_type(cell(row, "doc_type"))
-            direction = _infer_direction(doc_type, str(cell(row, "direction") or "") or None) or sheet_dir
+            direction = _infer_direction(
+                doc_type, str(cell(row, "direction") or "") or None, sheet_dir
+            )
             treatment = (
                 _infer_treatment(str(cell(row, "treatment") or "") or None, rate, vat, doc_type)
                 or sheet_treat
             )
+            if box:
+                direction, treatment = sheet_dir, sheet_treat
             em_raw = _norm(str(cell(row, "emirate") or ""))
             emirate = _EMIRATES.get(em_raw, Emirate.UNALLOCATED)
             # Fall back to the chosen default emirate only when the row didn't specify one.
@@ -377,12 +484,18 @@ def parse_transactions(
             # the box aggregation SUBTRACTS them (a sales credit note lowers output VAT in
             # Box 1; a purchase/supplier credit note lowers input VAT in Box 9). Debit
             # notes keep their normal (positive) sign.
+            sign_corrected = False
             _ttype = _norm(f"{doc_type or ''} {cell(row, 'treatment') or ''}")
             if any(k in _ttype for k in ("creditnote", "creditmemo", "salesreturn", "salesreturns")):
                 if taxable is not None:
                     taxable = -abs(taxable)
                 if vat is not None:
                     vat = -abs(vat)
+
+            elif box and taxable * vat < 0:
+                # FAF amounts are magnitudes and the document type carries the sign, so an
+                # invoice whose VAT has the opposite sign follows its amount (and is flagged).
+                vat, sign_corrected = -vat, True
 
             # Skip totals / subtotal / empty rows.
             row_text = " ".join(str(v) for v in row.values() if v is not None).lower()
@@ -395,7 +508,9 @@ def parse_transactions(
 
             txns.append(
                 Transaction(
-                    row_index=i + 2,
+                    row_index=getattr(row, "number", 0) or i + 2,
+                    source_box=box,
+                    sign_corrected=sign_corrected,
                     date=d.isoformat() if d else (str(cell(row, "date") or "") or None),
                     doc_type=doc_type or (sheet_name or None),
                     direction=direction,
@@ -417,7 +532,7 @@ def parse_transactions(
     essential = {"taxable_amount", "vat_amount", "date", "direction", "doc_type"}
     if total_rows > 0 and not (set(last_map) & essential):
         found = ", ".join(str(h) for h in all_headers[:12] if h) or "(none)"
-        raise ValueError(
+        raise UnrecognisedColumns(
             "Couldn't recognise the transaction columns in this file. "
             f"Columns found: {found}. Expected a header row with at least a Date and an "
             "amount column — e.g. Date, Type (sale/purchase), Taxable Amount, VAT Amount, "

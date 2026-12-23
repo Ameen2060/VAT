@@ -32,6 +32,12 @@ def classify_contributions(txn: Transaction) -> list[tuple[str, Decimal, Decimal
     t, v = txn.taxable_amount, txn.vat_amount
     d, tr = txn.direction, txn.treatment
 
+    # An FTA Audit File lists each box on its own sheet (reverse charge appears on both the
+    # Box 3 and Box 10 sheets), so a row belongs to exactly the box it was listed under.
+    if txn.source_box:
+        box = EMIRATE_BOX.get(txn.emirate, "1b") if txn.source_box == "1" else txn.source_box
+        return [(box, t, v)]
+
     if d == Direction.SALE:
         if tr == Treatment.STANDARD:
             return [(EMIRATE_BOX.get(txn.emirate, "1b"), t, v)]
